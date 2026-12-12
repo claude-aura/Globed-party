@@ -27,6 +27,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Extrair o zip
+        shell: bash
+        run: |
+          unzip -q globed-party.zip
+          cp -r globed-party/. .
+
       - name: Build the mod
         uses: geode-sdk/build-geode-mod@main
         with:
