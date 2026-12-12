@@ -30,8 +30,10 @@ jobs:
       - name: Extrair o zip
         shell: bash
         run: |
-          unzip -q globed-party.zip
-          cp -r globed-party/. .
+          if [ -f globed-party.zip ]; then
+            python3 -m zipfile -e globed-party.zip . || python -m zipfile -e globed-party.zip .
+            cp -r globed-party/. .
+          fi
 
       - name: Build the mod
         uses: geode-sdk/build-geode-mod@main
