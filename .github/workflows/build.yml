@@ -1,10 +1,11 @@
-name: Build Geode Mod
+name: Build Mod
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - "**"
+    branches: ["**"]
+    paths-ignore: ["server/**"]
+  pull_request:
 
 jobs:
   build:
@@ -12,29 +13,72 @@ jobs:
       fail-fast: false
       matrix:
         config:
-        - name: Windows
-          os: windows-latest
-        - name: Android32
-          os: ubuntu-latest
-          target: Android32
-        - name: Android64
-          os: ubuntu-latest
-          target: Android64
-
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+          - { name: Android32, os: ubuntu-latest, target: Android32 }
+          - { name: Android64, os: ubuntu-latest, target: Android64 }
     name: ${{ matrix.config.name }}
     runs-on: ${{ matrix.config.os }}
-
     steps:
       - uses: actions/checkout@v4
-
-      - name: Extrair o zip
+        with:
+          fetch-depth: 0   # precisa do histórico pra achar o zip mais recente
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Usar o zip mais recente (se houver)
         shell: bash
         run: |
-          if [ -f globed-party.zip ]; then
-            python3 -m zipfile -e globed-party.zip . || python -m zipfile -e globed-party.zip .
-            cp -r globed-party/. .
-          fi
+          python - <<'PY'
+          # Pega o globed-party*.zip mais recente da raiz (se houver) e extrai antes do build.
+          import subprocess
+          import sys
+          import zipfile
+          from pathlib import Path
 
+          root = Path.cwd().resolve()
+          zips = [p for p in root.glob("*.zip") if p.name.lower().startswith("globed-party")]
+          if not zips:
+              print("Nenhum globed-party*.zip na raiz; compilando os arquivos do repo como estão.")
+              sys.exit(0)
+
+
+          def stamp(p: Path):
+              r = subprocess.run(["git", "log", "-1", "--format=%ct", "--", p.name], capture_output=True, text=True)
+              try:
+                  return (int(r.stdout.strip()), p.stat().st_mtime)
+              except ValueError:
+                  return (0, p.stat().st_mtime)
+
+
+          zips.sort(key=stamp)
+          for z in zips:
+              print(f"  encontrado: {z.name} (commit {stamp(z)[0]})")
+          latest = zips[-1]
+          print(f"==> usando: {latest.name}")
+
+          with zipfile.ZipFile(latest) as z:
+              names = [n for n in z.namelist() if not n.endswith("/") and not n.startswith("__MACOSX")]
+              # zip com pasta única por fora (ex: globed-party/CMakeLists.txt) -> achata
+              prefix = ""
+              tops = {n.split("/")[0] for n in names if "/" in n}
+              if "CMakeLists.txt" not in names and len(tops) == 1:
+                  cand = next(iter(tops)) + "/"
+                  if cand + "CMakeLists.txt" in names:
+                      prefix = cand
+              count = 0
+              for n in names:
+                  rel = n[len(prefix):] if n.startswith(prefix) else n
+                  if rel.startswith(".github/"):  # nunca sobrescreve workflows
+                      continue
+                  dest = (root / rel).resolve()
+                  if root not in dest.parents:  # bloqueia path traversal
+                      continue
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  dest.write_bytes(z.read(n))
+                  count += 1
+              print(f"{count} arquivos extraídos.")
+          PY
       - name: Build the mod
         uses: geode-sdk/build-geode-mod@main
         with:
@@ -46,12 +90,10 @@ jobs:
   package:
     name: Package builds
     runs-on: ubuntu-latest
-    needs: ['build']
-
+    needs: [build]
     steps:
       - uses: geode-sdk/build-geode-mod/combine@main
         id: build
-
       - uses: actions/upload-artifact@v4
         with:
           name: Build Output
